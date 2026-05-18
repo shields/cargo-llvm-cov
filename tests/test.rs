@@ -215,14 +215,9 @@ fn no_coverage() {
     }
 }
 
-// The order of the instantiations in the generated coverage report will be different depending on the version.
 #[rustversion::attr(not(nightly), ignore)]
 #[test]
 fn merge() {
-    // The order of the instantiations in the generated coverage report will be different depending on the platform.
-    if !cfg!(any(all(target_arch = "x86_64", target_os = "linux"))) {
-        return;
-    }
     let output_dir = fixtures_dir().join("coverage-reports").join("merge");
     merge_with_failure_mode(&output_dir, false);
 }
@@ -266,7 +261,7 @@ fn merge_with_failure_mode(output_dir: &Path, failure_mode_all: bool) {
             cmd.assert_success();
         } else {
             normalize_output(output_path, args);
-            assert_output(output_path, expected);
+            assert_output(output_path, expected, args);
         }
     }
 }
@@ -297,7 +292,7 @@ fn clean_ws() {
             .assert_success();
 
         normalize_output(output_path, args);
-        assert_output(output_path, expected);
+        assert_output(output_path, expected, args);
 
         cargo_llvm_cov("")
             .args(["clean", "--color", "never", "--workspace"])
@@ -317,7 +312,7 @@ fn clean_ws() {
             .assert_success();
 
         normalize_output(output_path, args);
-        assert_output(output_path, expected);
+        assert_output(output_path, expected, args);
     }
 }
 

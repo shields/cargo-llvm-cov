@@ -77,12 +77,17 @@ pub(crate) fn test_report(
     cmd.assert_success();
 
     normalize_output(output_path, args);
-    assert_output(output_path, expected);
+    assert_output(output_path, expected, args);
 }
 
 #[track_caller]
-pub(crate) fn assert_output(output_path: &Path, expected: &str) {
+pub(crate) fn assert_output(output_path: &Path, expected: &str, args: &[&str]) {
     if env::var_os("CI").is_some() {
+        let expected = if args.contains(&"--show-instantiations") {
+            sort_instantiation_blocks(expected)
+        } else {
+            expected.to_owned()
+        };
         let color = if env::var_os("GITHUB_ACTIONS").is_some() {
             &["-c", "color.ui=always"][..]
         } else {
@@ -112,10 +117,190 @@ pub(crate) fn normalize_output(output_path: &Path, args: &[&str]) {
         }
         fs::write(output_path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
     }
-    if cfg!(windows) {
-        let s = fs::read_to_string(output_path).unwrap();
-        // In json \ is escaped ("\\\\"), in other it is not escaped ("\\").
-        fs::write(output_path, s.replace("\\\\", "/").replace('\\', "/")).unwrap();
+    let sort_blocks = args.contains(&"--show-instantiations");
+    if sort_blocks || cfg!(windows) {
+        let mut s = fs::read_to_string(output_path).unwrap();
+        if sort_blocks {
+            s = sort_instantiation_blocks(&s);
+        }
+        if cfg!(windows) {
+            // In json \ is escaped ("\\\\"), in other it is not escaped ("\\").
+            s = s.replace("\\\\", "/").replace('\\', "/");
+        }
+        fs::write(output_path, s).unwrap();
+    }
+}
+
+// llvm-cov's `--text --show-instantiations` output groups per-instantiation
+// blocks (each starting with `  | <name>:`) between `  ------------------`
+// separators. The iteration order within a group is platform- and
+// toolchain-dependent, which makes byte-comparison against a golden file
+// flaky. Sort consecutive instantiation blocks lexicographically so the
+// comparison is order-insensitive.
+pub(crate) fn sort_instantiation_blocks(s: &str) -> String {
+    const SEP: &str = "  ------------------\n";
+    let trailing_nl = s.ends_with('\n');
+    let padded;
+    let input: &str = if trailing_nl {
+        s
+    } else {
+        padded = format!("{s}\n");
+        &padded
+    };
+
+    let mut groups: Vec<String> = Vec::new();
+    let mut buf: Vec<&str> = Vec::new();
+    for region in input.split(SEP) {
+        if region.starts_with("  | ") {
+            buf.push(region);
+        } else {
+            if !buf.is_empty() {
+                buf.sort_unstable();
+                groups.push(buf.join(SEP));
+                buf.clear();
+            }
+            groups.push(region.to_owned());
+        }
+    }
+    if !buf.is_empty() {
+        buf.sort_unstable();
+        groups.push(buf.join(SEP));
+    }
+
+    let mut out = groups.join(SEP);
+    if !trailing_nl && out.ends_with('\n') {
+        out.pop();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sort_instantiation_blocks;
+
+    #[test]
+    fn no_separators_passes_through() {
+        let s = "line 1\nline 2\n";
+        assert_eq!(sort_instantiation_blocks(s), s);
+    }
+
+    #[test]
+    fn no_trailing_newline_preserved() {
+        let s = "line 1\nline 2";
+        assert_eq!(sort_instantiation_blocks(s), s);
+    }
+
+    #[test]
+    fn single_block_is_noop() {
+        let s = "header\n  ------------------\n  | name:\n  | content\n  ------------------\nfooter\n";
+        assert_eq!(sort_instantiation_blocks(s), s);
+    }
+
+    #[test]
+    fn sorted_two_blocks_unchanged() {
+        let sorted = "\
+header
+  ------------------
+  | name:
+  | aaa
+  ------------------
+  | name:
+  | bbb
+  ------------------
+footer
+";
+        assert_eq!(sort_instantiation_blocks(sorted), sorted);
+    }
+
+    #[test]
+    fn swapped_two_blocks_normalized() {
+        let swapped = "\
+header
+  ------------------
+  | name:
+  | bbb
+  ------------------
+  | name:
+  | aaa
+  ------------------
+footer
+";
+        let sorted = "\
+header
+  ------------------
+  | name:
+  | aaa
+  ------------------
+  | name:
+  | bbb
+  ------------------
+footer
+";
+        assert_eq!(sort_instantiation_blocks(swapped), sorted);
+    }
+
+    #[test]
+    fn multiple_groups_sorted_independently() {
+        let swapped = "\
+file1
+  ------------------
+  | f1:
+  | z
+  ------------------
+  | f1:
+  | a
+  ------------------
+file2
+  ------------------
+  | f2:
+  | y
+  ------------------
+  | f2:
+  | b
+  ------------------
+";
+        let sorted = "\
+file1
+  ------------------
+  | f1:
+  | a
+  ------------------
+  | f1:
+  | z
+  ------------------
+file2
+  ------------------
+  | f2:
+  | b
+  ------------------
+  | f2:
+  | y
+  ------------------
+";
+        assert_eq!(sort_instantiation_blocks(swapped), sorted);
+    }
+
+    #[test]
+    fn trailing_block_without_newline() {
+        let swapped = "\
+header
+  ------------------
+  | name:
+  | bbb
+  ------------------
+  | name:
+  | aaa
+  ------------------";
+        let sorted = "\
+header
+  ------------------
+  | name:
+  | aaa
+  ------------------
+  | name:
+  | bbb
+  ------------------";
+        assert_eq!(sort_instantiation_blocks(swapped), sorted);
     }
 }
 
